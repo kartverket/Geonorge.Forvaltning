@@ -1,6 +1,6 @@
 # Geonorge.Forvaltning
 
-.NET 8 Web API som er backend for **Geonorge Forvaltning** – en løsning der organisasjoner kan definere egne datasett ("forvaltningsobjekter") med et fritt sett egenskaper, og deretter forvalte geografiske data i disse datasettene. Frontend-klienten ligger i et eget repo: [Geonorge.Forvaltning.Client](https://github.com/kartverket/Geonorge.Forvaltning.Client) (se `catalog-info.yaml` for system-kobling i Backstage).
+.NET 10 Web API som er backend for **Geonorge Forvaltning** – en løsning der organisasjoner kan definere egne datasett ("forvaltningsobjekter") med et fritt sett egenskaper, og deretter forvalte geografiske data i disse datasettene. Frontend-klienten ligger i et eget repo: [Geonorge.Forvaltning.Client](https://github.com/kartverket/Geonorge.Forvaltning.Client) (se `catalog-info.yaml` for system-kobling i Backstage).
 
 Denne APIen eier **skjemadefinisjonene** (metadata om datasett og egenskaper) og et knippe tjenester som klienten ikke kan gjøre selv direkte mot Supabase: administrasjon, autorisasjon på egenskapsnivå, sanntidsvarsling, søk mot eksterne registre og geografisk analyse. Selve datalesingen/skrivingen av objektene gjøres i stor grad direkte fra klienten mot Supabase (Postgres) med Row Level Security – se avsnittet **Arkitektur** under.
 
