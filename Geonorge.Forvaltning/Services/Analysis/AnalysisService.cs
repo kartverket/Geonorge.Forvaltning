@@ -7,6 +7,9 @@ using Geonorge.Forvaltning.Models.Entity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using NpgsqlTypes;
+using System.Globalization;
+using System.Text;
 using System.Dynamic;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -72,7 +75,7 @@ public class AnalysisService(
         
         var sql = @$"
             SELECT row_to_json(row) FROM (
-                SELECT * FROM public.t_{payload.DatasetId} WHERE id = {payload.ObjectId}
+                SELECT * FROM public.t_{payload.DatasetId} WHERE id = @id
             ) AS row;
         ";
 
@@ -81,6 +84,7 @@ public class AnalysisService(
         await using var command = new NpgsqlCommand();
         command.Connection = connection;
         command.CommandText = sql;
+        command.Parameters.AddWithValue("@id", payload.ObjectId);
 
         await using var reader = await command.ExecuteReaderAsync();
         Feature feature = null;
@@ -101,11 +105,11 @@ public class AnalysisService(
     {
         var propertiesMetadata = await GetPropertiesMetadataAsync(payload.TargetDatasetId);
 
-        connection.Open();
-
         await using var command = new NpgsqlCommand();
+        command.CommandText = CreateDestinationsSql(payload, startPoint, propertiesMetadata, command);
+
+        connection.Open();
         command.Connection = connection;
-        command.CommandText = CreateDestinationsSql(payload, startPoint);
 
         await using var reader = await command.ExecuteReaderAsync();
         var features = new List<Feature>();
@@ -133,38 +137,98 @@ public class AnalysisService(
 
     private async Task<Dictionary<string, ForvaltningsObjektPropertiesMetadata>> GetPropertiesMetadataAsync(int datasetId)
     {
-        return await context.ForvaltningsObjektPropertiesMetadata
+        var propertiesMetadata = await context.ForvaltningsObjektPropertiesMetadata
             .Where(metadata => metadata.ForvaltningsObjektMetadataId == datasetId)
             .AsNoTracking()
             .ToDictionaryAsync(metadata => metadata.ColumnName, metadata => metadata);
+
+        SqlIdentifiers.EnsureSafe(propertiesMetadata.Values);
+
+        return propertiesMetadata;
     }
 
-    private static string CreateDestinationsSql(AnalysisPayload payload, Point startPoint)
+    private static string CreateDestinationsSql(
+        AnalysisPayload payload,
+        Point startPoint,
+        Dictionary<string, ForvaltningsObjektPropertiesMetadata> propertiesMetadata,
+        NpgsqlCommand command)
     {
         var coords = startPoint.Coordinates;
         var wkt = FormattableString.Invariant($"POINT ({coords.Longitude} {coords.Latitude})");
-        var distance = payload.Distance * 1000;
 
-        var whereClauses = payload.Filters
-            .Select(filter =>
+        command.Parameters.AddWithValue("@wkt", NpgsqlDbType.Text, wkt);
+        command.Parameters.AddWithValue("@distance", payload.Distance * 1000);
+        command.Parameters.AddWithValue("@count", payload.Count);
+
+        var whereClauses = new StringBuilder();
+        var index = 0;
+
+        foreach (var filter in payload.Filters ?? [])
+        {
+            // Only known columns of the target dataset may be used in filters
+            if (filter.Property == null || !propertiesMetadata.TryGetValue(filter.Property, out var metadata))
+                throw new ArgumentException("Ugyldig egenskap i filter");
+
+            var column = SqlIdentifiers.EnsureColumnName(metadata.ColumnName);
+
+            if (filter.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             {
-                var value = "null";
+                whereClauses.Append($" AND {column} IS NULL");
+                continue;
+            }
 
-                if (filter.Value.ValueKind != JsonValueKind.Null)
-                    value = filter.Value.ValueKind == JsonValueKind.String ? $"'{filter.Value}'" : filter.Value.ToString();
+            var parameterName = $"@filter{index++}";
+            var dataType = ObjectService.GetSqlDataType(metadata.DataType);
 
-                return $" AND {filter.Property} = {value}";
-            });
+            command.Parameters.AddWithValue(parameterName, dataType, ConvertFilterValue(filter.Value, dataType));
+            whereClauses.Append($" AND {column} = {parameterName}");
+        }
 
         return @$"
             SELECT row_to_json(row) FROM (
-                SELECT public.t_{payload.TargetDatasetId}.*, ST_Distance('{wkt}'::geography, geometry) AS distance
+                SELECT public.t_{payload.TargetDatasetId}.*, ST_Distance(@wkt::geography, geometry) AS distance
                 FROM public.t_{payload.TargetDatasetId}
-                WHERE ST_DWithin(geometry, '{wkt}'::geography, {distance}){string.Join("", whereClauses)}
+                WHERE ST_DWithin(geometry, @wkt::geography, @distance){whereClauses}
                 ORDER BY distance
-                LIMIT {payload.Count}
-            ) AS row;            
+                LIMIT @count
+            ) AS row;
         ";
+    }
+
+    private static object ConvertFilterValue(JsonElement value, NpgsqlDbType dataType)
+    {
+        switch (dataType)
+        {
+            case NpgsqlDbType.Boolean:
+                if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    return value.GetBoolean();
+                if (value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out var boolValue))
+                    return boolValue;
+                break;
+
+            case NpgsqlDbType.Numeric:
+                if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+                    return number;
+                if (value.ValueKind == JsonValueKind.String &&
+                    decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedNumber))
+                    return parsedNumber;
+                break;
+
+            case NpgsqlDbType.TimestampTz:
+                if (value.ValueKind == JsonValueKind.String &&
+                    DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp))
+                    return timestamp.UtcDateTime;
+                break;
+
+            default:
+                if (value.ValueKind == JsonValueKind.String)
+                    return value.GetString();
+                if (value.ValueKind == JsonValueKind.Number)
+                    return value.GetRawText();
+                break;
+        }
+
+        throw new ArgumentException("Ugyldig verdi i filter");
     }
 
     private static Feature MapFeature(
