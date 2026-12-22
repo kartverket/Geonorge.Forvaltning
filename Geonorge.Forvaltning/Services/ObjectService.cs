@@ -213,6 +213,8 @@ namespace Geonorge.Forvaltning.Services
                 if (current == null)
                     throw new UnauthorizedAccessException("Bruker har ikke tilgang til objekt");
 
+                SqlIdentifiers.EnsureSafe(current);
+
                 await UpdateForvaltningObjektMetadata(current, objekt);
 
                 var currentProperties = current.ForvaltningsObjektPropertiesMetadata.Select(y => y.Id).ToList();
@@ -433,6 +435,8 @@ namespace Geonorge.Forvaltning.Services
             if (objekt == null)
                 throw new UnauthorizedAccessException("Bruker har ikke tilgang til objekt");
 
+            SqlIdentifiers.EnsureTableName(objekt.TableName);
+
             try
             {
                 var propertiesMetadatas = await _context.ForvaltningsObjektPropertiesMetadata
@@ -540,6 +544,8 @@ namespace Geonorge.Forvaltning.Services
                 {
                     throw new UnauthorizedAccessException("Bruker har ikke tilgang til objekt");
                 }
+
+                SqlIdentifiers.EnsureSafe(objekt);
 
                 // Validate and convert property access values before anything is changed
                 var accessValues = new Dictionary<AccessByProperty, object>();
@@ -873,6 +879,8 @@ namespace Geonorge.Forvaltning.Services
                 .Where(metadata => metadata.ForvaltningsObjektMetadataId == datasetId && (metadata.OrganizationNumber == user.OrganizationNumber || metadata.Contributors.Contains(user.OrganizationNumber) || metadata.Viewers.Contains(user.OrganizationNumber)))
                 .OrderBy(o => o.ColumnName).ToList();
 
+            SqlIdentifiers.EnsureSafe(properties);
+
             
             foreach (var property in properties)
             {
@@ -973,6 +981,8 @@ namespace Geonorge.Forvaltning.Services
             {
                 throw new Exception("Datasett ble ikke funnet");
             }
+
+            SqlIdentifiers.EnsureSafe(objektMeta);
 
             string[] contributorOrganizationsArray = objektMeta.Contributors != null ? objektMeta.Contributors.ToArray() : [];
             string[] viewersOrganizationsArray = objektMeta.Viewers != null ? objektMeta.Viewers.ToArray() : [];
@@ -1121,6 +1131,8 @@ namespace Geonorge.Forvaltning.Services
                 throw new Exception("Datasett ble ikke funnet");
             }
 
+            SqlIdentifiers.EnsureSafe(objektMeta);
+
             //check access
             bool isAdmin = objektMeta.Organization == user.OrganizationNumber;
             bool isContributorDataset = objektMeta.Contributors != null ? objektMeta.Contributors.Contains(user.OrganizationNumber) : false;
@@ -1228,6 +1240,8 @@ namespace Geonorge.Forvaltning.Services
                 throw new Exception("Datasett ble ikke funnet");
             }
 
+            SqlIdentifiers.EnsureSafe(objektMeta);
+
             //check access
             bool isAdmin = objektMeta.Organization == user.OrganizationNumber;
             bool isContributorDataset = objektMeta.Contributors != null ? objektMeta.Contributors.Contains(user.OrganizationNumber) : false;
@@ -1291,6 +1305,8 @@ namespace Geonorge.Forvaltning.Services
                 throw new Exception("Datasett ble ikke funnet");
             }
 
+            SqlIdentifiers.EnsureSafe(objektMeta);
+
             //check access
             bool isAdmin = objektMeta.Organization == user.OrganizationNumber;
 
@@ -1326,6 +1342,8 @@ namespace Geonorge.Forvaltning.Services
             {
                 throw new Exception("Datasett ble ikke funnet");
             }
+
+            SqlIdentifiers.EnsureSafe(objektMeta);
 
 
             //check access
