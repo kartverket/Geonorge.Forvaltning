@@ -353,15 +353,21 @@ namespace Geonorge.Forvaltning.Services
 
                         //Property AllowedValues has changed?
 
+                        // null = not sent by client -> keep existing allowed values unchanged.
+                        // Empty list = remove allowed values (and the constraint).
                         bool allowedValuesChanged = false;
-                        var oldAllowedValues = property.AllowedValues != null ? property.AllowedValues : new List<string>();
-                        var newAllowedValues = item.AllowedValues;
-                        var difference = oldAllowedValues?.Except(newAllowedValues != null ? newAllowedValues : new List<string>());
-                        if (difference != null && difference.Any())
-                            allowedValuesChanged = true;
-                        else if (oldAllowedValues != null && newAllowedValues != null)
-                            if (oldAllowedValues.Count != newAllowedValues.Count)
-                                allowedValuesChanged = true;
+                        if (item.AllowedValues != null)
+                        {
+                            var oldAllowedValues = property.AllowedValues ?? new List<string>();
+                            var newAllowedValues = item.AllowedValues;
+
+                            allowedValuesChanged = oldAllowedValues.Count != newAllowedValues.Count
+                                || oldAllowedValues.Except(newAllowedValues).Any()
+                                || newAllowedValues.Except(oldAllowedValues).Any();
+
+                            if (!newAllowedValues.Any())
+                                item.AllowedValues = null;
+                        }
 
                         if (allowedValuesChanged)
                         {
