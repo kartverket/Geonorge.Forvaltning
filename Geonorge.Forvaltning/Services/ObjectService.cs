@@ -527,7 +527,6 @@ namespace Geonorge.Forvaltning.Services
             foreach (var prop in access.AccessByProperties)
             {
                 ValidateOrganizationNumbers(prop.Contributors);
-                Helper.CheckString(prop.Value);
             }
 
             ValidateOrganizationNumbers(access.Contributors);
@@ -540,6 +539,15 @@ namespace Geonorge.Forvaltning.Services
                 if (objekt == null)
                 {
                     throw new UnauthorizedAccessException("Bruker har ikke tilgang til objekt");
+                }
+
+                // Validate and convert property access values before anything is changed
+                var accessValues = new Dictionary<AccessByProperty, object>();
+                foreach (var prop in access.AccessByProperties)
+                {
+                    var property = objekt.ForvaltningsObjektPropertiesMetadata.FirstOrDefault(f => f.Id == prop.PropertyId);
+                    if (property != null)
+                        accessValues[prop] = ConvertAccessValue(property.DataType, prop.Value);
                 }
 
                 objekt.Contributors = access.Contributors;
@@ -686,26 +694,11 @@ namespace Geonorge.Forvaltning.Services
                             property.AccessByProperties.Add(accessProperty);
                             _context.SaveChanges();
 
-                            var policyValue = "'" + prop.Value + "'";
-                            object sqlValue = prop.Value;
-                            if (property.DataType.Contains("bool"))
-                            {
-                                policyValue = prop.Value;
-                                sqlValue = Boolean.Parse(prop.Value);
-                            }
-                            else if (property.DataType.Contains("numeric"))
-                            {
-                                policyValue = prop.Value;
-                                sqlValue = Convert.ToDouble(prop.Value);
-                            }
-                            else if (property.DataType.Contains("timestamp"))
-                            {
-                                policyValue = "'" + prop.Value + "'";
-                                sqlValue = Convert.ToDateTime(prop.Value);
-                            }
+                            var sqlValue = accessValues[prop];
 
                             //CREATE POLICY
                             //Remove not in use
+                            //NOTE: if reintroduced, prop.Value must be escaped (DDL cannot use parameters), see ToSqlTextArrayLiteral
                             //sql = "CREATE POLICY \"Property" + accessProperty.Id + "\" ON \"public\".\"" + objekt.TableName + "\" AS PERMISSIVE FOR ALL TO public USING ((EXISTS ( SELECT users.id, users.created_at, users.email, users.organization, users.editor, users.role FROM users WHERE ((users.organization = ANY (" + objekt.TableName + ".contributor_org)) AND (" + objekt.TableName + "." + property.ColumnName + " = " + policyValue + ") AND (" + objekt.TableName + ".contributor_org = '{" + string.Join(",", prop.Contributors) + "}'))))) WITH CHECK ((EXISTS ( SELECT users.id, users.created_at, users.email, users.organization, users.editor, users.role FROM users WHERE ((users.organization = ANY (" + objekt.TableName + ".contributor_org)) AND (" + objekt.TableName + "." + property.ColumnName + " = " + policyValue + ") AND (" + objekt.TableName + ".contributor_org = '{" + string.Join(",", prop.Contributors) + "}')))));";
 
                             //_connection.Open();
@@ -749,6 +742,10 @@ namespace Geonorge.Forvaltning.Services
                 _logger.LogError("UnauthorizedAccessException", ex);
                 throw new UnauthorizedAccessException("Ingen tilgang");
             }
+            catch (ArgumentException)
+            {
+                throw; // invalid input -> 400 Bad Request
+            }
             catch (Exception e)
             {
                 _logger.LogError("Error", e);
@@ -756,6 +753,38 @@ namespace Geonorge.Forvaltning.Services
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Converts an access-by-property value to the .NET type matching the property's data type.
+        /// Throws ArgumentException if the value is missing or not valid for the data type.
+        /// </summary>
+        private static object ConvertAccessValue(string dataType, string value)
+        {
+            if (value == null)
+                throw new ArgumentException("Verdi for tilgang per egenskap mangler");
+
+            if (dataType.Contains("bool"))
+            {
+                if (bool.TryParse(value, out var boolValue))
+                    return boolValue;
+            }
+            else if (dataType.Contains("numeric"))
+            {
+                if (double.TryParse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out var numericValue))
+                    return numericValue;
+            }
+            else if (dataType.Contains("timestamp"))
+            {
+                if (DateTime.TryParse(value, CultureInfo.CurrentCulture, DateTimeStyles.None, out var dateValue))
+                    return dateValue;
+            }
+            else
+            {
+                return value;
+            }
+
+            throw new ArgumentException($"Ugyldig verdi for datatype {dataType}");
         }
 
         private async Task UpdateForvaltningObjektMetadata(ForvaltningsObjektMetadata current, ObjectDefinitionEdit objekt)
