@@ -139,7 +139,7 @@ namespace Geonorge.Forvaltning.Services
                     if (property.AllowedValues != null && property.AllowedValues.Any())
                     {
                         sqlConstraints = sqlConstraints + "ALTER TABLE " + metadata.TableName + " ADD CONSTRAINT allowed_" + metadata.TableName + "_" + property.ColumnName;
-                        sqlConstraints = sqlConstraints + " CHECK(" + property.ColumnName + " = ANY('{" + string.Join(",", property.AllowedValues) + "}'::text[]));";
+                        sqlConstraints = sqlConstraints + " CHECK(" + property.ColumnName + " = ANY(" + ToSqlTextArrayLiteral(property.AllowedValues) + "));";
                     }
                 }
                 sql = sql + " geometry geometry  ";
@@ -279,7 +279,7 @@ namespace Geonorge.Forvaltning.Services
                         if (item.AllowedValues != null && item.AllowedValues.Any())
                         {
                             sqlConstraints = sqlConstraints + "ALTER TABLE " + current.TableName + " ADD CONSTRAINT allowed_" + current.TableName + "_" + columnName;
-                            sqlConstraints = sqlConstraints + " CHECK(" + columnName + " = ANY('{" + string.Join(",", item.AllowedValues) + "}'::text[]));";
+                            sqlConstraints = sqlConstraints + " CHECK(" + columnName + " = ANY(" + ToSqlTextArrayLiteral(item.AllowedValues) + "));";
                         }
 
                         sql = sql + sqlConstraints;
@@ -372,7 +372,7 @@ namespace Geonorge.Forvaltning.Services
                             if (item.AllowedValues != null)
                             {
                                 sqlConstraints = sqlConstraints + ", ADD CONSTRAINT allowed_" + current.TableName + "_" + columnName;
-                                sqlConstraints = sqlConstraints + " CHECK(" + columnName + " = ANY('{" + string.Join(",", item.AllowedValues) + "}'::text[]));";
+                                sqlConstraints = sqlConstraints + " CHECK(" + columnName + " = ANY(" + ToSqlTextArrayLiteral(item.AllowedValues) + "));";
                             }
                             _connection.Open();
                             using var cmd = new NpgsqlCommand();
@@ -635,10 +635,11 @@ namespace Geonorge.Forvaltning.Services
                 if (access.Viewers != null && access.Viewers.Count > 0)
                 {
 
-                    sql = "UPDATE " + objekt.TableName + " SET viewer_org = '{" + string.Join(",", objekt.Viewers) + "}'::text[];";
+                    sql = "UPDATE " + objekt.TableName + " SET viewer_org = @viewers;";
 
                     _connection.Open();
                     using var cmd2b = new NpgsqlCommand();
+                    cmd2b.Parameters.AddWithValue("@viewers", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, objekt.Viewers.ToArray());
                     cmd2b.Connection = _connection;
                     cmd2b.CommandText = sql;
                     await cmd2b.ExecuteNonQueryAsync();
@@ -649,10 +650,11 @@ namespace Geonorge.Forvaltning.Services
                 if (!hasPropertyAccess && access.Contributors != null && access.Contributors.Count > 0)
                 {
 
-                    sql = "UPDATE " + objekt.TableName + " SET contributor_org = '{" + string.Join(",", objekt.Contributors) + "}'::text[];";
+                    sql = "UPDATE " + objekt.TableName + " SET contributor_org = @contributors;";
 
                     _connection.Open();
                     using var cmd2b = new NpgsqlCommand();
+                    cmd2b.Parameters.AddWithValue("@contributors", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, objekt.Contributors.ToArray());
                     cmd2b.Connection = _connection;
                     cmd2b.CommandText = sql;
                     await cmd2b.ExecuteNonQueryAsync();
@@ -708,10 +710,11 @@ namespace Geonorge.Forvaltning.Services
                             //_connection.Close();
 
                             //Update table with contributor_org
-                            sql = "UPDATE " + objekt.TableName + " SET contributor_org = '{" + string.Join(",", accessProperty.Contributors) + "}' Where " + property.ColumnName + "=@value;";
+                            sql = "UPDATE " + objekt.TableName + " SET contributor_org = @contributors Where " + property.ColumnName + "=@value;";
 
                             _connection.Open();
                             using var cmd5 = new NpgsqlCommand();
+                            cmd5.Parameters.AddWithValue("@contributors", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, (accessProperty.Contributors ?? new List<string>()).ToArray());
                             cmd5.Parameters.AddWithValue("@value", sqlValue);
                             cmd5.Connection = _connection;
                             cmd5.CommandText = sql;
@@ -847,7 +850,7 @@ namespace Geonorge.Forvaltning.Services
             var sql = @$"
             SELECT row_to_json(row) FROM (
                 SELECT id,{string.Join(",",columns)}, geometry, contributor_org, viewer_org FROM public.t_{datasetId}
-                WHERE {(objectId.HasValue ? "id=" + objectId.Value + " AND " : "")}  (owner_org = '{user.OrganizationNumber}' OR contributor_org @> ARRAY['{user.OrganizationNumber}'] OR viewer_org @> ARRAY['{user.OrganizationNumber}'] )
+                WHERE {(objectId.HasValue ? "id=" + objectId.Value + " AND " : "")}  (owner_org = @org OR @org = ANY(contributor_org) OR @org = ANY(viewer_org) )
                 ORDER BY id DESC
             ) AS row;
             ";
@@ -857,6 +860,7 @@ namespace Geonorge.Forvaltning.Services
             await using var command = new NpgsqlCommand();
             command.Connection = _connection;
             command.CommandText = sql;
+            command.Parameters.AddWithValue("@org", NpgsqlTypes.NpgsqlDbType.Text, (object)user.OrganizationNumber ?? DBNull.Value);
 
             List<JsonDocument> objects = new List<JsonDocument>();
 
@@ -1382,6 +1386,26 @@ namespace Geonorge.Forvaltning.Services
             return rowsAffected;
         }
 
+
+        /// <summary>
+        /// Builds a safely escaped PostgreSQL text array literal (ARRAY['a','b']::text[]) for use in DDL,
+        /// where bind parameters are not supported. Relies on standard_conforming_strings = on (PostgreSQL default).
+        /// </summary>
+        public static string ToSqlTextArrayLiteral(IEnumerable<string> values)
+        {
+            var literals = values.Select(value =>
+            {
+                if (value == null)
+                    throw new ArgumentException("Tillatte verdier kan ikke være null");
+
+                if (value.Contains('\0'))
+                    throw new ArgumentException("Ugyldig tegn i tillatt verdi");
+
+                return "'" + value.Replace("'", "''") + "'";
+            });
+
+            return "ARRAY[" + string.Join(",", literals) + "]::text[]";
+        }
 
         public static NpgsqlTypes.NpgsqlDbType GetSqlDataType(string dataType)
         {
